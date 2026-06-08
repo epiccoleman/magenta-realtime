@@ -94,6 +94,7 @@ static BOOL isDevServerRunning(void) {
     NSString* _modelName;
     NSString* _currentPromptText;
     BOOL _isPlaying;
+    int _lastVizHead; ///< Read cursor into vizRing for the MusicScope audio stream.
 }
 
 // ─── Parameter bridging ──────────────────────────────────────────────────────
@@ -210,6 +211,35 @@ static BOOL isDevServerRunning(void) {
             if (v > peak) peak = v;
         }
         stateUpdate[@"audioLevel"] = @(peak);
+    }
+
+    // Stream a downsampled window of generated audio to the WebView for
+    // MusicScope chord/key analysis. 48 kHz → 16 kHz via 3-sample averaging
+    // (cheap anti-alias); only samples produced since the last tick are sent,
+    // so the JS-side sliding window stays gapless and overlap-free.
+    if (shared) {
+        constexpr int SIZE = ColliderSharedState::VIZ_BUF_SIZE;
+        constexpr int DECIM = 3;
+        int head = shared->vizHead.load(std::memory_order_acquire);
+        int avail = (head - _lastVizHead + SIZE) % SIZE;
+        if (avail > SIZE) avail = SIZE;
+        int outCount = avail / DECIM;
+        if (outCount > 0) {
+            std::vector<float> ds((size_t)outCount);
+            int idx = _lastVizHead;
+            for (int i = 0; i < outCount; i++) {
+                float acc = 0.0f;
+                for (int j = 0; j < DECIM; j++) {
+                    acc += shared->vizRing[idx];
+                    idx = (idx + 1) % SIZE;
+                }
+                ds[i] = acc / DECIM;
+            }
+            _lastVizHead = idx; // advance by consumed samples (outCount*DECIM)
+            NSData* pcm = [NSData dataWithBytes:ds.data() length:ds.size() * sizeof(float)];
+            stateUpdate[@"audioSamples"] = [pcm base64EncodedStringWithOptions:0];
+            stateUpdate[@"audioSampleRate"] = @(48000 / DECIM);
+        }
     }
 
     // Metrics every 5th tick (~5 Hz)

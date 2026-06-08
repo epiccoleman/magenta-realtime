@@ -21,6 +21,8 @@ import TuneIcon from '@mui/icons-material/Tune';
 import Tooltip from '@mui/material/Tooltip';
 import { ModelSelector, SettingsPanel, TimingIndicator, AudioMeter, ResourceOnboardingModal, TransportControls, PromptSurface, calculateWeights, ALL_SUGGESTIONS, DEFAULT_TEMPERATURE, DEFAULT_TOPK, DEFAULT_CFG_MUSICCOCA, DEFAULT_CFG_DRUMS, DEFAULT_UNMASK_WIDTH, DEFAULT_BUFFER_SIZE, DEFAULT_VOLUME, COLLIDER_CFG_NOTES, COLLIDER_CFG_MUSICCOCA } from '@magenta-rt/common';
 import type { PromptNode, ListenerNode } from '@magenta-rt/common';
+import { MusicScope } from './musicscope/MusicScope';
+import { PushSource } from './musicscope/audioSource';
 
 
 // ─── WebKit bridge ───────────────────────────────────────────────────────────
@@ -168,6 +170,11 @@ function App() {
     setTimeout(() => sendParamChange(31, 0.0), 100);
   };
 
+  // Live model-audio feed for MusicScope (Phase 2): native streams downsampled
+  // PCM over the bridge; we decode it into this PushSource.
+  const modelSourceRef = useRef<PushSource | null>(null);
+  if (!modelSourceRef.current) modelSourceRef.current = new PushSource(16000);
+
   const nextIdRef = useRef(3);
   const nextColorRef = useRef(3);
   /** Index into SHUFFLED_SUGGESTIONS — starts at 3 because the first 3 are used for initial prompts. */
@@ -255,6 +262,15 @@ function App() {
       }
       if (state.audioLevel !== undefined) {
         setAudioLevel(state.audioLevel);
+      }
+      // Decode streamed model audio (base64 Float32 PCM) → MusicScope feed.
+      if (state.audioSamples) {
+        try {
+          const bin = atob(state.audioSamples);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          modelSourceRef.current?.push(new Float32Array(bytes.buffer), state.audioSampleRate ?? 16000);
+        } catch { /* ignore malformed frame */ }
       }
       if (state.localModels !== undefined) {
         setLocalModels(state.localModels);
@@ -604,6 +620,10 @@ function App() {
         columns={1}
         drumless={paramsState.drumless}
       />
+
+      {/* MusicScope — note-bucketed spectrogram + live chord/key readout.
+          Phase 1: mic / test-tone source. Phase 2: native model-audio feed. */}
+      <MusicScope modelSource={modelSourceRef.current} />
 
       {resourcesMissing && (
         <ResourceOnboardingModal
